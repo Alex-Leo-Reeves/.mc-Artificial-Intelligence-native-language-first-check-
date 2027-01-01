@@ -1,0 +1,117 @@
+name: Colette Build
+
+on:
+  workflow_dispatch:
+    inputs:
+      job_id:
+        description: Unique Colette Build job identifier
+        required: true
+        type: string
+      command:
+        description: Build or test command to execute
+        required: true
+        type: string
+      os:
+        description: Target runner OS
+        required: false
+        default: ubuntu-latest
+        type: string
+      encrypted:
+        description: Whether bundle.tar.gz.enc is AES-256-CBC encrypted
+        required: false
+        default: "true"
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  colette-build:
+    runs-on: ${{ inputs.os || 'ubuntu-latest' }}
+    timeout-minutes: 30
+    steps:
+      - name: Validate job_id
+        shell: bash
+        run: |
+          if ! [[ "${{ inputs.job_id }}" =~ ^[a-zA-Z0-9_-]{8,64}$ ]]; then
+            echo "Invalid job_id" >&2
+            exit 1
+          fi
+
+      - name: Checkout ephemeral job branch
+        uses: actions/checkout@v4
+        with:
+          ref: colette-build/${{ inputs.job_id }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Delete ephemeral job branch immediately
+        if: always()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          curl -fsS -X DELETE \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${{ github.repository }}/git/refs/heads/colette-build/${{ inputs.job_id }}" >/dev/null 2>&1 || true
+
+      - name: Unpack workspace bundle
+        shell: bash
+        env:
+          CIPHER_KEY: ${{ secrets.COLETTE_BUILD_CIPHER_KEY }}
+        run: |
+          set -euo pipefail
+          mkdir -p work colette-build-output/artifacts
+          if [ "${{ inputs.encrypted }}" = "true" ]; then
+            if [ -z "$CIPHER_KEY" ]; then
+              echo "COLETTE_BUILD_CIPHER_KEY secret is not configured." >&2
+              exit 1
+            fi
+            openssl enc -d -aes-256-cbc -pbkdf2 -iter 100000 \
+              -in bundle.tar.gz.enc -out bundle.tar.gz -pass env:CIPHER_KEY
+            tar -xzf bundle.tar.gz -C work
+            rm -f bundle.tar.gz bundle.tar.gz.enc
+          else
+            tar -xzf bundle.tar.gz -C work
+            rm -f bundle.tar.gz
+          fi
+
+      - name: Execute Colette Build command
+        shell: bash
+        run: |
+          set +e
+          cd work
+          bash -lc "${{ inputs.command }}" > ../colette-build-output/build.log 2>&1
+          code=$?
+          cd ..
+          echo "$code" > colette-build-output/exit_code
+          echo "exit_code=$code" >> "$GITHUB_ENV"
+          exit 0
+
+      - name: Collect generated artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p colette-build-output/artifacts
+          for dir in dist build out coverage test-results; do
+            if [ -d "work/$dir" ]; then
+              cp -r "work/$dir" "colette-build-output/artifacts/$dir"
+            fi
+          done
+          if [ -d "work/target/release" ]; then
+            mkdir -p colette-build-output/artifacts/target-release
+            find work/target/release -maxdepth 1 -type f -executable -exec cp {} colette-build-output/artifacts/target-release/ \; 2>/dev/null || true
+          fi
+
+      - name: Upload Colette Build result artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: colette-build-${{ inputs.job_id }}
+          path: colette-build-output
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Propagate command exit code
+        shell: bash
+        run: exit "${exit_code:-1}"
