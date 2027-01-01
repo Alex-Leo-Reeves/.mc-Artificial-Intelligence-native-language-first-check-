@@ -112,4 +112,4 @@ N|n2|charge_card|PP|Result|pre:amount_cents>0,idempotency_key.len>=16|post:charg
 
 ## Built for Colette IDE & Open Ecosystem
 - **Colette IDE & Full Docs:** [https://ide.colettes.app](https://ide.colettes.app) · [https://ide.colettes.app/docs/](https://ide.colettes.app/docs/)
-- **Author:** Alex Leo Reeves
+- **Author:** Ozegbe Mike Isioma
